@@ -1,0 +1,40 @@
+name: Check release APKs
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Download the APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir release-assets
+      - name: Check hashes and APK structure
+        working-directory: release-assets
+        run: |
+          sha256sum -c ../SHA256SUMS
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          required = {"AndroidManifest.xml", "classes.dex", "resources.arsc"}
+          expected = {line.split()[1] for line in Path("../SHA256SUMS").read_text().splitlines()}
+          actual = {path.name for path in Path().glob("*.apk")}
+          if actual != expected:
+              raise SystemExit(f"Unexpected release APKs: {sorted(actual ^ expected)}")
+          for path in sorted(Path().glob("*.apk")):
+              with ZipFile(path) as apk:
+                  corrupt = apk.testzip()
+                  missing = required.difference(apk.namelist())
+                  if corrupt or missing:
+                      raise SystemExit(f"{path}: corrupt entry {corrupt}, missing entries {sorted(missing)}")
+                  print(f"{path}: valid APK archive structure")
+          PY
